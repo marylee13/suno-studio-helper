@@ -23,6 +23,10 @@ from utils.storage import (
     is_premium,
     list_tracks,
     submit_track,
+    download_track_file,
+    save_pending_payment,
+    get_pending_payment,
+    update_payment_status,
     vote_for_track,
 )
 
@@ -144,17 +148,17 @@ def page_track_week():
             title = st.text_input("Название трека")
             track_file = st.file_uploader("Файл трека (mp3/wav)", type=["mp3", "wav"], key="contest_upload")
             if st.button("Отправить на конкурс") and title and track_file:
-                upload_dir = Path("/tmp/suno_tracks") / week
-                upload_dir.mkdir(parents=True, exist_ok=True)
-                save_path = upload_dir / f"{st.session_state.user_email.replace('@', '_')}_{track_file.name}"
-                save_path.write_bytes(track_file.read())
-                tid = submit_track(
-                    email=st.session_state.user_email,
-                    display_name=st.session_state.display_name or "Аноним",
-                    title=title.strip(),
-                    file_name=track_file.name,
-                    file_path=str(save_path),
-                )
+                try:
+                    tid = submit_track(
+                        email=st.session_state.user_email,
+                        display_name=st.session_state.display_name or "Аноним",
+                        title=title.strip(),
+                        file_name=track_file.name,
+                        file_data=track_file.getvalue(),
+                    )
+                except Exception as e:
+                    st.error(f"Не удалось сохранить трек: {e}")
+                    return
                 st.success(f"Трек «{title}» принят (id={tid}). Можно обновлять до конца недели.")
 
     with tab_vote:
@@ -172,8 +176,11 @@ def page_track_week():
                         st.rerun()
                     else:
                         st.warning(msg)
-                if Path(t["file_path"]).exists():
-                    cols[2].audio(Path(t["file_path"]).read_bytes())
+                try:
+                    audio_data = download_track_file(t["file_path"])
+                    cols[2].audio(audio_data, format="audio/wav" if t["file_name"].lower().endswith(".wav") else "audio/mpeg")
+                except Exception:
+                    cols[2].warning("Не удалось загрузить аудиофайл.")
 
     with tab_leaderboard:
         tracks = list_tracks(week)
@@ -235,19 +242,30 @@ def page_subscription():
             },
         )
         if result.get("ok") and result.get("confirmation_url"):
+            save_pending_payment(
+                st.session_state.user_email,
+                result["payment_id"],
+                amount=199.0,
+            )
             st.session_state.last_payment_id = result["payment_id"]
             st.markdown(f"[Перейти к оплате ЮKassa]({result['confirmation_url']})")
             st.info("После успешной оплаты вернитесь на эту страницу и нажмите «Проверить оплату».")
         else:
             st.error(f"Не удалось создать платёж: {result}")
 
-    if st.session_state.get("last_payment_id"):
+    pending = get_pending_payment(st.session_state.user_email)
+    payment_id = st.session_state.get("last_payment_id") or (pending or {}).get("yookassa_payment_id")
+    if payment_id:
         if st.button("Проверить оплату"):
-            status = get_payment_status(st.session_state.last_payment_id)
+            status = get_payment_status(payment_id)
             if status and status.get("status") == "succeeded":
                 activate_subscription(st.session_state.user_email, days=30, payment_id=status.get("id"))
+                st.session_state.pop("last_payment_id", None)
                 st.success("Оплата подтверждена! Подписка активирована на 30 дней.")
                 st.rerun()
+            elif status and status.get("status") in ("canceled"):
+                update_payment_status(payment_id, status["status"])
+                st.warning("Платёж отменён. Если деньги списались, обратись в поддержку ЮKassa.")
             else:
                 st.warning(f"Статус платежа: {status.get('status') if status else 'не найден'}")
 

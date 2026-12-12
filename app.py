@@ -12,7 +12,17 @@ from pathlib import Path
 
 import streamlit as st
 
-from utils.audio_studio import PROFILE_META, process_studio_effect, clean_track, trim_audio
+# Импорт студии: при устаревшем деплое не роняем всё приложение
+try:
+    from utils.audio_studio import PROFILE_META, process_studio_effect, clean_track, trim_audio
+except ImportError as _imp_err:
+    st.error(
+        "Не удалось загрузить модуль студии (clean_track). "
+        "В Streamlit Cloud: Manage app → Reboot app. "
+        f"Детали: {_imp_err}"
+    )
+    raise
+
 from utils.payments import create_subscription_payment, get_payment_status, is_yookassa_configured
 from utils.storage import (
     activate_subscription,

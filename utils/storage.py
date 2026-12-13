@@ -247,3 +247,49 @@ def vote_for_track(track_id: int, voter_email: str) -> tuple[bool, str]:
         "votes": int(track.get("votes") or 0) + 1
     }).eq("id", track_id).execute()
     return True, "Голос учтён"
+
+
+def list_announcements(published_only: bool = False) -> list[dict]:
+    query = _db().table("announcements").select("*").order("created_at", desc=True)
+    if published_only:
+        query = query.eq("is_published", True)
+    result = query.execute()
+    return result.data or []
+
+
+def create_announcement(title: str, body: str, is_published: bool = True) -> None:
+    _db().table("announcements").insert({
+        "title": title.strip(), "body": body.strip(), "is_published": is_published,
+    }).execute()
+
+
+def set_announcement_published(announcement_id: int, published: bool) -> None:
+    _db().table("announcements").update({"is_published": published}).eq("id", announcement_id).execute()
+
+
+def delete_announcement(announcement_id: int) -> None:
+    _db().table("announcements").delete().eq("id", announcement_id).execute()
+
+
+def list_winners(published_only: bool = False) -> list[dict]:
+    query = _db().table("weekly_winners").select("*").order("week_key", desc=True).order("place")
+    if published_only:
+        query = query.eq("is_published", True)
+    result = query.execute()
+    return result.data or []
+
+
+def create_winner(week_key: str, place: int, display_name: str, track_title: str, note: str = "") -> None:
+    _db().table("weekly_winners").upsert({
+        "week_key": week_key.strip(), "place": int(place),
+        "display_name": display_name.strip(), "track_title": track_title.strip(),
+        "note": note.strip(), "is_published": True,
+    }, on_conflict="week_key,place").execute()
+
+
+def set_winner_published(winner_id: int, published: bool) -> None:
+    _db().table("weekly_winners").update({"is_published": published}).eq("id", winner_id).execute()
+
+
+def delete_winner(winner_id: int) -> None:
+    _db().table("weekly_winners").delete().eq("id", winner_id).execute()

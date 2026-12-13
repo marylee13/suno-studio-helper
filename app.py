@@ -37,6 +37,8 @@ from utils.storage import (
     get_pending_payment,
     update_payment_status,
     vote_for_track,
+    list_announcements, create_announcement, set_announcement_published, delete_announcement,
+    list_winners, create_winner, set_winner_published, delete_winner,
 )
 from utils.themes import get_week_theme, WEEK_THEMES
 
@@ -82,6 +84,23 @@ def page_home():
         - **Подписка** — 199 ₽ / месяц
         """
     )
+
+    announcements = list_announcements(published_only=True)
+    if announcements:
+        st.subheader("📢 Новости и объявления")
+        for item in announcements:
+            with st.container(border=True):
+                st.markdown("### " + item["title"])
+                st.markdown(item["body"])
+                st.caption(str(item.get("created_at", ""))[:10])
+
+    winners = list_winners(published_only=True)
+    if winners:
+        st.subheader("🏆 Победители конкурса")
+        for winner in winners:
+            st.write("**" + winner["week_key"] + " · " + str(winner["place"]) + " место — " + winner["display_name"] + "** — " + winner["track_title"])
+            if winner.get("note"):
+                st.caption(winner["note"])
 
     if st.session_state.user_email:
         premium = is_premium(st.session_state.user_email)
@@ -352,6 +371,88 @@ def page_subscription():
                 st.warning(f"Статус платежа: {status.get('status') if status else 'не найден'}")
 
 
+def page_admin():
+    st.header("🔐 Кабинет администратора")
+    configured_password = st.secrets.get("ADMIN_PASSWORD", "")
+    if not configured_password:
+        st.error("Админка ещё не настроена. Добавь ADMIN_PASSWORD в Streamlit Secrets.")
+        return
+    if not st.session_state.get("admin_authenticated"):
+        password = st.text_input("Пароль администратора", type="password")
+        if st.button("Войти в кабинет", type="primary"):
+            if password and password == configured_password:
+                st.session_state.admin_authenticated = True
+                st.rerun()
+            else:
+                st.error("Неверный пароль.")
+        return
+    if st.button("Выйти из кабинета"):
+        st.session_state.admin_authenticated = False
+        st.rerun()
+    tab_news, tab_winners, tab_manage = st.tabs(["📢 Объявления", "🏆 Победители", "🗂️ Управление публикациями"])
+    with tab_news:
+        st.subheader("Новое объявление")
+        with st.form("new_announcement_form", clear_on_submit=True):
+            title = st.text_input("Заголовок")
+            body = st.text_area("Текст объявления", height=180)
+            publish_now = st.checkbox("Опубликовать сразу", value=True)
+            submitted = st.form_submit_button("Сохранить объявление", type="primary")
+            if submitted:
+                if title.strip() and body.strip():
+                    try:
+                        create_announcement(title, body, publish_now)
+                        st.success("Объявление сохранено.")
+                        st.rerun()
+                    except Exception as e:
+                        st.error("Не удалось сохранить: " + str(e))
+                else:
+                    st.warning("Заполни заголовок и текст.")
+    with tab_winners:
+        st.subheader("Объявить победителей")
+        with st.form("new_winner_form", clear_on_submit=True):
+            week_key = st.text_input("Неделя (например, 2026-W50)", value=get_current_week_key())
+            place = st.selectbox("Место", [1, 2, 3])
+            winner_name = st.text_input("Имя / ник победителя")
+            track_title = st.text_input("Название трека")
+            note = st.text_area("Комментарий (необязательно)")
+            submitted_winner = st.form_submit_button("Опубликовать результат", type="primary")
+            if submitted_winner:
+                if week_key.strip() and winner_name.strip() and track_title.strip():
+                    try:
+                        create_winner(week_key, place, winner_name, track_title, note)
+                        st.success("Результат опубликован.")
+                        st.rerun()
+                    except Exception as e:
+                        st.error("Не удалось опубликовать: " + str(e))
+                else:
+                    st.warning("Заполни неделю, имя победителя и название трека.")
+    with tab_manage:
+        st.subheader("Объявления")
+        try:
+            for item in list_announcements():
+                cols = st.columns([5, 1, 1])
+                cols[0].markdown("**" + item["title"] + "** — " + ("опубликовано" if item["is_published"] else "черновик"))
+                if cols[1].button("Снять" if item["is_published"] else "Опубликовать", key="ann_toggle_" + str(item["id"])):
+                    set_announcement_published(item["id"], not item["is_published"])
+                    st.rerun()
+                if cols[2].button("Удалить", key="ann_delete_" + str(item["id"])):
+                    delete_announcement(item["id"])
+                    st.rerun()
+            st.divider()
+            st.subheader("Победители")
+            for item in list_winners():
+                cols = st.columns([5, 1, 1])
+                label = item["week_key"] + " · " + str(item["place"]) + " место — " + item["display_name"] + " — " + item["track_title"]
+                cols[0].markdown("**" + label + "** · " + ("опубликовано" if item["is_published"] else "скрыто"))
+                if cols[1].button("Скрыть" if item["is_published"] else "Показать", key="win_toggle_" + str(item["id"])):
+                    set_winner_published(item["id"], not item["is_published"])
+                    st.rerun()
+                if cols[2].button("Удалить", key="win_delete_" + str(item["id"])):
+                    delete_winner(item["id"])
+                    st.rerun()
+        except Exception as e:
+            st.error("Ошибка загрузки публикаций: " + str(e))
+
 def main():
     init_db()
     ensure_user()
@@ -366,7 +467,7 @@ def main():
 
     page = st.sidebar.radio(
         "Разделы",
-        ["Главная", "Мини-студия", "Трек Недели", "Подписка"],
+        ["Главная", "Мини-студия", "Трек Недели", "Подписка", "Админка"],
         label_visibility="collapsed",
     )
 
@@ -378,6 +479,8 @@ def main():
         page_track_week()
     elif page == "Подписка":
         page_subscription()
+    elif page == "Админка":
+        page_admin()
 
 
 if __name__ == "__main__":

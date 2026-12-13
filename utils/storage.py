@@ -144,6 +144,26 @@ def activate_subscription(email: str, days: int = 30, payment_id: str | None = N
         }, on_conflict="yookassa_payment_id").execute()
 
 
+
+def get_user_account(email: str) -> dict[str, Any] | None:
+    result = _db().table("users").select(
+        "email,display_name,is_premium,subscription_ends_at,created_at"
+    ).eq("email", email.strip().lower()).limit(1).execute()
+    return result.data[0] if result.data else None
+
+
+def list_user_payments(email: str) -> list[dict[str, Any]]:
+    result = (
+        _db().table("payments")
+        .select("yookassa_payment_id,amount,status,type,created_at")
+        .eq("user_email", email.strip().lower())
+        .order("created_at", desc=True)
+        .limit(50)
+        .execute()
+    )
+    return result.data or []
+
+
 def get_current_week_key() -> str:
     return datetime.now(timezone.utc).strftime("%G-W%V")
 

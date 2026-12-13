@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import streamlit as st
+from supabase import create_client
 
 # Импорт студии: при устаревшем деплое не роняем всё приложение
 try:
@@ -30,6 +31,8 @@ from utils.storage import (
     get_or_create_user,
     init_db,
     is_premium,
+    get_user_account,
+    list_user_payments,
     list_tracks,
     submit_track,
     download_track_file,
@@ -58,17 +61,54 @@ def ensure_user():
 
 
 def login_form():
-    st.sidebar.markdown("### Вход")
-    email = st.sidebar.text_input("Email (для подписки и конкурса)", key="login_email")
-    name = st.sidebar.text_input("Отображаемое имя", key="login_name")
-    if st.sidebar.button("Войти / Продолжить"):
-        if email and "@" in email:
-            st.session_state.user_email = email.strip().lower()
-            st.session_state.display_name = (name or email.split("@")[0]).strip()
-            get_or_create_user(st.session_state.user_email, st.session_state.display_name)
+    if st.session_state.get("user_email"):
+        return
+
+    st.sidebar.markdown("### Личный вход")
+    action = st.sidebar.radio("Действие", ["Войти", "Регистрация"], key="auth_action")
+    email = st.sidebar.text_input("Email", key="auth_email").strip().lower()
+    password = st.sidebar.text_input("Пароль", type="password", key="auth_password")
+    name = ""
+    if action == "Регистрация":
+        name = st.sidebar.text_input("Имя или ник", key="auth_display_name")
+
+    if st.sidebar.button("Продолжить", type="primary", key="auth_submit"):
+        if not email or "@" not in email:
+            st.sidebar.error("Введите корректный email.")
+            return
+        if len(password) < 8:
+            st.sidebar.error("Пароль должен содержать не менее 8 символов.")
+            return
+        try:
+            url = st.secrets.get("SUPABASE_URL")
+            anon_key = st.secrets.get("SUPABASE_ANON_KEY")
+            if not url or not anon_key:
+                st.sidebar.error("Добавьте SUPABASE_ANON_KEY в Streamlit Secrets.")
+                return
+            auth = create_client(str(url).strip(), str(anon_key).strip())
+            if action == "Регистрация":
+                result = auth.auth.sign_up({
+                    "email": email,
+                    "password": password,
+                    "options": {"data": {"display_name": name.strip() or email.split("@")[0]}},
+                })
+                if not result.session:
+                    st.sidebar.success("Аккаунт создан. Подтвердите email по ссылке из письма, затем вернитесь и войдите.")
+                    return
+            else:
+                result = auth.auth.sign_in_with_password({"email": email, "password": password})
+
+            user = result.user
+            verified_email = (getattr(user, "email", None) or email).strip().lower()
+            metadata = getattr(user, "user_metadata", {}) or {}
+            display_name = (metadata.get("display_name") or name or verified_email.split("@")[0]).strip()
+            get_or_create_user(verified_email, display_name)
+            st.session_state.auth_client = auth
+            st.session_state.user_email = verified_email
+            st.session_state.display_name = display_name
             st.rerun()
-        else:
-            st.sidebar.error("Введите корректный email")
+        except Exception as e:
+            st.sidebar.error("Не удалось выполнить вход: " + str(e))
 
 
 def page_home():
@@ -108,6 +148,40 @@ def page_home():
         st.info(f"Вы вошли как **{st.session_state.display_name}** (`{st.session_state.user_email}`) — {status}")
     else:
         st.warning("Войдите через боковую панель, чтобы участвовать в конкурсе и пользоваться подпиской.")
+
+
+
+def page_account():
+    st.header("👤 Личный кабинет")
+    email = st.session_state.get("user_email")
+    if not email:
+        st.warning("Сначала войдите или зарегистрируйтесь через боковую панель.")
+        return
+
+    account = get_user_account(email) or {}
+    premium = is_premium(email)
+    ends_at = account.get("subscription_ends_at")
+    st.subheader("Подписка")
+    st.metric("Статус", "Активна" if premium else "Не активна")
+    st.write("**Email:**", email)
+    st.write("**Имя в приложении:**", account.get("display_name") or st.session_state.display_name or "—")
+    st.write("**Действует до:**", str(ends_at)[:10] if ends_at else "—")
+    st.caption("После успешной оплаты данные обновляются в этом кабинете.")
+
+    st.subheader("История платежей")
+    payments = list_user_payments(email)
+    if not payments:
+        st.info("Платежей пока нет.")
+    else:
+        import pandas as pd
+        rows = [{
+            "Дата": str(p.get("created_at") or "")[:16].replace("T", " "),
+            "Сумма": f"{p.get('amount', 0)} ₽",
+            "Статус": {"succeeded": "Оплачен", "pending": "Ожидает оплаты", "canceled": "Отменён"}.get(p.get("status"), p.get("status", "—")),
+            "Тип": p.get("type") or "—",
+            "Номер платежа": p.get("yookassa_payment_id") or "—",
+        } for p in payments]
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 
 def page_studio():
@@ -461,18 +535,26 @@ def main():
     if st.session_state.user_email:
         st.sidebar.success(f"{st.session_state.display_name}")
         if st.sidebar.button("Выйти"):
-            st.session_state.user_email = None
-            st.session_state.display_name = None
+            auth = st.session_state.get("auth_client")
+            if auth:
+                try:
+                    auth.auth.sign_out()
+                except Exception:
+                    pass
+            for key in ["user_email", "display_name", "auth_client", "auth_action", "auth_email", "auth_password", "auth_display_name"]:
+                st.session_state.pop(key, None)
             st.rerun()
 
     page = st.sidebar.radio(
         "Разделы",
-        ["Главная", "Мини-студия", "Трек Недели", "Подписка", "Админка"],
+        ["Главная", "Личный кабинет", "Мини-студия", "Трек Недели", "Подписка", "Админка"],
         label_visibility="collapsed",
     )
 
     if page == "Главная":
         page_home()
+    elif page == "Личный кабинет":
+        page_account()
     elif page == "Мини-студия":
         page_studio()
     elif page == "Трек Недели":
